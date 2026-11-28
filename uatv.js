@@ -1,8 +1,8 @@
 ﻿(function () {
   'use strict';
 
-  var SOURCE_URL = 'https://iptv-org.github.io/iptv/countries/ua.m3u';
-  var EPG_URL = 'https://iptv-org.github.io/epg/guides/ua.xml';
+  var CONFIG = { channelsUrl: 'https://iptv-org.github.io/iptv/countries/ua.m3u', guideUrl: 'https://iptv-org.github.io/epg/guides/ua.xml' };
+
 
   var CATEGORY_MAP = {
     general: 'Загальні', news: 'Новини', entertainment: 'Розважальні',
@@ -37,6 +37,9 @@
       '.ua-tv-card-wrap .ua-tv-card { width:100%; margin:0; } .ua-tv-favorite { align-self:flex-end; min-width:2.4em; min-height:2.2em; text-align:center; padding:.3em; color:#e50914; background:#22242b; border-radius:.5em; }' +
       '.ua-tv-favorite.focus { outline:2px solid #fff; color:#fff; }' +
       '.ua-tv-card.focus .card__title { color: #fff; }' +
+      '.ua-tv-size-small .ua-tv-card-wrap { width: 9.5em; }' +
+      '.ua-tv-size-medium .ua-tv-card-wrap { width: 12.5em; }' +
+      '.ua-tv-size-large .ua-tv-card-wrap { width: 16em; }' +
 
       '/* СТИЛІ ПЛЕЄРА */' +
       '.ua-player-wrap { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: #000; z-index: 10000; display: none; }' +
@@ -65,31 +68,35 @@
     data: {},
     loaded: false,
 
-    load: function () {
+    load: function (channels) {
       var self = this;
       try {
         var req = new Lampa.Reguest();
         req.silent(
-            EPG_URL,
+            CONFIG.guideUrl,
             function (text) {
               try {
-                self.parse(text);
+                self.parse(text, channels);
                 self.loaded = true;
                 if (self.onLoaded) self.onLoaded();
               } catch (e) {}
             },
-            function () {},
+            function () { Lampa.Noty.show('Телепрограма наразі недоступна'); },
             false,
             { dataType: 'text' }
         );
       } catch (e) {}
     },
 
-    parse: function (xmlText) {
+    parse: function (xmlText, channels) {
       try {
         var parser = new DOMParser();
         var doc = parser.parseFromString(xmlText, 'text/xml');
         var programmes = doc.getElementsByTagName('programme');
+        var wanted = {};
+        for (var c = 0; channels && c < channels.length; c++) if (channels[c].tvgId) wanted[channels[c].tvgId] = true;
+        var cutoffStart = Date.now() - 24 * 60 * 60 * 1000;
+        var cutoffStop = Date.now() + 72 * 60 * 60 * 1000;
 
         for (var i = 0; i < programmes.length; i++) {
           var prog = programmes[i];
@@ -99,10 +106,11 @@
           var titleEl = prog.getElementsByTagName('title')[0];
           var title = titleEl ? (titleEl.textContent || titleEl.innerText || '') : '';
 
-          if (!channelId || !title) continue;
+          if (!channelId || !title || !wanted[channelId]) continue;
 
           var startTime = this.parseTime(startStr);
           var stopTime = this.parseTime(stopStr);
+          if (!startTime || stopTime < cutoffStart || startTime > cutoffStop) continue;
 
           if (!this.data[channelId]) this.data[channelId] = [];
           this.data[channelId].push({
@@ -199,6 +207,19 @@
     document.head.appendChild(script);
   }
 
+  function channelStorageKey(channel) {
+    return channel && channel.tvgId ? 'id:' + channel.tvgId.toLowerCase() : 'url:' + String(channel && channel.url || '').toLowerCase();
+  }
+
+  function findExtinfTitleStart(line) {
+    var quoted = false;
+    for (var i = 0; i < line.length; i++) {
+      if (line.charAt(i) === '"') quoted = !quoted;
+      else if (line.charAt(i) === ',' && !quoted) return i;
+    }
+    return -1;
+  }
+
   function translateCategory(raw) {
     if (!raw) return 'Різне';
     var firstPart = raw.split(';')[0].split(',')[0].trim();
@@ -216,8 +237,8 @@
       if (!line) continue;
 
       if (line.indexOf('#EXTINF:') === 0) {
-        var nameMatch = line.split(',');
-        var title = nameMatch.length > 1 ? nameMatch.pop().trim() : 'Без назви';
+        var titleStart = findExtinfTitleStart(line);
+        var title = titleStart >= 0 ? line.substring(titleStart + 1).trim() : 'Без назви';
 
         var logoMatch = line.match(/tvg-logo="([^"]+)"/i);
         var logo = logoMatch ? logoMatch[1] : '';
@@ -236,6 +257,7 @@
         };
       } else if (/^https?:\/\//i.test(line) && currentItem) {
         currentItem.url = line;
+        currentItem.sourceIndex = list.length;
         list.push(currentItem);
         currentItem = null;
       }
@@ -278,7 +300,7 @@
           '<div class="ua-player-info-cat"></div>' +
           '</div>' +
           '</div>' +
-          '<div class="ua-player-hint">▲▼ Канали &nbsp; ◄► ±10сек<br>◄ Назад — вихід</div>' +
+          '<div class="ua-player-hint">▲▼ Канали &nbsp; ◄► ±10сек<br>Enter — якість/аудіо/субтитри<br>Пауза/відтворення &nbsp; VOL+/− гучність<br>Назад — вихід</div>' +
           '</div>' +
           '<div class="ua-player-epg">' +
           '<div class="ua-player-epg-now"><div class="ua-player-epg-now-dot"></div><span class="ua-player-epg-now-text"></span></div>' +
@@ -309,7 +331,9 @@
 
       var self = this;
       Lampa.Controller.add('ua_custom_player', {
-        toggle: function () {},
+        toggle: function () { self.togglePlayback(); },
+        volume_up: function () { self.changeVolume(0.1); },
+        volume_down: function () { self.changeVolume(-0.1); },
         up: function () { if (self.qualityOpen) self.moveQuality(-1); else self.prev(); },
         down: function () { if (self.qualityOpen) self.moveQuality(1); else self.next(); },
         left: function () { self.seek(-10); },
@@ -323,17 +347,41 @@
     renderQuality: function () {
       if (!this.qualityPanel) return;
       var self = this;
-      this.qualityPanel.empty().append($('<div></div>').text('Video quality').css({ fontWeight: 'bold', marginBottom: '.6em' }));
+      this.qualityPanel.empty().append($('<div></div>').text('Налаштування відтворення').css({ fontWeight: 'bold', marginBottom: '.6em' }));
       this.qualityItems.forEach(function (item, index) {
         var row = $('<div></div>').text((index === self.qualitySelected ? '>  ' : '   ') + item.label).css({ padding: '.55em', borderRadius: '.35em' });
         if (index === self.qualitySelected) row.css({ background: '#e50914', color: '#fff' });
         self.qualityPanel.append(row);
       });
     },
+    buildOptions: function () {
+      var items = [{ type: 'quality', value: -1, label: 'Якість: Auto' }];
+      var hls = this.hls;
+      if (hls && hls.levels) {
+        for (var i = 0; i < hls.levels.length; i++) {
+          var level = hls.levels[i];
+          items.push({ type: 'quality', value: i, label: 'Якість: ' + (level.height ? level.height + 'p' : Math.round(level.bitrate / 1000) + ' кбіт/с') });
+        }
+        for (var a = 0; a < hls.audioTracks.length; a++) items.push({ type: 'audio', value: a, label: 'Аудіо: ' + (hls.audioTracks[a].name || hls.audioTracks[a].lang || ('Доріжка ' + (a + 1))) });
+        items.push({ type: 'subtitle', value: -1, label: 'Субтитри: вимкнено' });
+        for (var s = 0; s < hls.subtitleTracks.length; s++) items.push({ type: 'subtitle', value: s, label: 'Субтитри: ' + (hls.subtitleTracks[s].name || hls.subtitleTracks[s].lang || ('Доріжка ' + (s + 1))) });
+      } else {
+        var audioTracks = this.video && this.video.audioTracks;
+        if (audioTracks) for (var na = 0; na < audioTracks.length; na++) items.push({ type: 'nativeAudio', value: na, label: 'Аудіо: ' + (audioTracks[na].label || audioTracks[na].language || ('Доріжка ' + (na + 1))) });
+        var textTracks = this.video && this.video.textTracks;
+        if (textTracks && textTracks.length) {
+          items.push({ type: 'nativeSubtitle', value: -1, label: 'Субтитри: вимкнено' });
+          for (var nt = 0; nt < textTracks.length; nt++) items.push({ type: 'nativeSubtitle', value: nt, label: 'Субтитри: ' + (textTracks[nt].label || textTracks[nt].language || ('Доріжка ' + (nt + 1))) });
+        }
+      }
+      this.qualityItems = items;
+      this.qualitySelected = 0;
+      for (var q = 0; q < items.length; q++) if (items[q].type === 'quality' && items[q].value === this.quality) { this.qualitySelected = q; break; }
+    },
     openQuality: function () {
       this.showOSD();
       this.qualityOpen = true;
-      if (!this.qualityItems.length) this.qualityItems = [{ level: -1, label: 'Auto' }];
+      this.buildOptions();
       this.renderQuality();
       this.qualityPanel.show();
     },
@@ -342,8 +390,18 @@
       this.renderQuality();
     },
     applyQuality: function () {
-      this.quality = this.qualityItems[this.qualitySelected].level;
-      if (this.hls) this.hls.currentLevel = this.quality;
+      var item = this.qualityItems[this.qualitySelected];
+      if (!item) return;
+      if (item.type === 'quality') {
+        this.quality = item.value;
+        if (this.hls) this.hls.currentLevel = item.value;
+      } else if (item.type === 'audio' && this.hls) this.hls.audioTrack = item.value;
+      else if (item.type === 'subtitle' && this.hls) this.hls.subtitleTrack = item.value;
+      else if (item.type === 'nativeAudio' && this.video.audioTracks) {
+        for (var a = 0; a < this.video.audioTracks.length; a++) this.video.audioTracks[a].enabled = a === item.value;
+      } else if (item.type === 'nativeSubtitle' && this.video.textTracks) {
+        for (var s = 0; s < this.video.textTracks.length; s++) this.video.textTracks[s].mode = s === item.value ? 'showing' : 'hidden';
+      }
       this.closeQuality();
       this.showOSD();
     },
@@ -355,6 +413,7 @@
       if (!ch) return;
 
       if (this.retryButton) this.retryButton.hide();
+      try { localStorage.setItem('ua_tv_last_channel', channelStorageKey(ch)); } catch (e) {}
       this.showOSD();
       this.statusBox.text('Завантаження...').show();
 
@@ -364,7 +423,11 @@
       this.video.load();
 
       ensureHls(function (loadError) {
-        if (loadError) { self.showRetry('Could not load the player. Press Enter to retry.'); return; }
+        if (loadError) {
+          if (self.video.canPlayType('application/vnd.apple.mpegurl')) { self.playNative(ch); return; }
+          self.showRetry('Не вдалося завантажити плеєр. Натисніть Enter для повтору.');
+          return;
+        }
         if (window.Hls && window.Hls.isSupported()) {
           self.hls = new window.Hls({
             enableWorker: true,
@@ -376,32 +439,54 @@
           self.hls.loadSource(ch.url);
           self.hls.attachMedia(self.video);
           self.hls.on(window.Hls.Events.MANIFEST_PARSED, function () {
-            self.qualityItems = [{ level: -1, label: 'Auto' }];
-            for (var level = 0; level < self.hls.levels.length; level++) {
-              var info = self.hls.levels[level];
-              self.qualityItems.push({ level: level, label: info.height ? info.height + 'p' : Math.round(info.bitrate / 1000) + ' kbps' });
-            }
-            self.qualitySelected = 0;
-            for (var q = 0; q < self.qualityItems.length; q++) if (self.qualityItems[q].level === self.quality) self.qualitySelected = q;
+            self.buildOptions();
+
             self.renderQuality();
-            self.video.play().then(function () { self.statusBox.hide(); }).catch(function () {
-              self.showRetry('Playback failed or channel unavailable. Press Enter to retry.');
+            var playResult = self.video.play();
+            if (playResult && playResult.then) playResult.then(function () { self.statusBox.hide(); }).catch(function () {
+              self.showRetry('Не вдалося запустити відтворення. Натисніть Enter для повтору.');
             });
+            else self.statusBox.hide();
           });
+          self.hls.on(window.Hls.Events.AUDIO_TRACKS_UPDATED, function () { self.buildOptions(); self.renderQuality(); });
+          self.hls.on(window.Hls.Events.SUBTITLE_TRACKS_UPDATED, function () { self.buildOptions(); self.renderQuality(); });
           self.hls.on(window.Hls.Events.ERROR, function (event, data) {
             if (data.fatal) {
-              self.showRetry('Playback failed or channel unavailable. Press Enter to retry.');
+              self.showRetry('Не вдалося запустити відтворення. Натисніть Enter для повтору.');
             }
           });
         } else if (self.video.canPlayType('application/vnd.apple.mpegurl')) {
-          self.video.src = ch.url;
-          self.video.play().then(function () { self.statusBox.hide(); }).catch(function () {
-              self.showRetry('Playback failed or channel unavailable. Press Enter to retry.');
-          });
+          self.playNative(ch);
         } else {
-              self.showRetry('Playback failed or channel unavailable. Press Enter to retry.');
+              self.showRetry('Не вдалося запустити відтворення. Натисніть Enter для повтору.');
         }
       });
+    },
+
+    playNative: function (ch) {
+      var self = this;
+      this.video.src = ch.url;
+      this.video.onloadedmetadata = function () { self.buildOptions(); self.renderQuality(); };
+      var result = this.video.play();
+      if (result && result.then) result.then(function () { self.statusBox.hide(); }).catch(function () { self.showRetry('Не вдалося відтворити канал. Натисніть Enter для повтору.'); });
+      else this.statusBox.hide();
+    },
+
+    togglePlayback: function () {
+      if (!this.video) return;
+      if (this.video.paused) {
+        var result = this.video.play();
+        if (result && result.catch) result.catch(function () {});
+      } else this.video.pause();
+      this.showOSD();
+    },
+
+    changeVolume: function (delta) {
+      if (!this.video) return;
+      this.video.volume = Math.max(0, Math.min(1, this.video.volume + delta));
+      this.statusBox.text('Гучність: ' + Math.round(this.video.volume * 100) + '%').show();
+      var self = this;
+      setTimeout(function () { if (self.statusBox) self.statusBox.hide(); }, 1200);
     },
 
     showRetry: function (message) { this.statusBox.text(message).show(); if (this.retryButton) this.retryButton.show(); },
@@ -495,9 +580,38 @@
     var epgTimer = null;
     var query = '';
     var favorites = {};
+    var sortMode = 'name';
+    var cardSize = 'medium';
+    try { sortMode = localStorage.getItem('ua_tv_sort') || sortMode; cardSize = localStorage.getItem('ua_tv_card_size') || cardSize; } catch (e) {}
+    function isFavorite(channel) { return !!(favorites[channelStorageKey(channel)] || favorites[channel.url]); }
+    function setFavorite(channel) {
+      var key = channelStorageKey(channel);
+      if (isFavorite(channel)) { delete favorites[key]; delete favorites[channel.url]; }
+      else favorites[key] = true;
+      try { localStorage.setItem('ua_tv_favorites', JSON.stringify(favorites)); } catch (e) {}
+      return isFavorite(channel);
+    }
+    function migrateFavorites() {
+      for (var i = 0; i < allChannels.length; i++) {
+        var channel = allChannels[i];
+        if (favorites[channel.url] && !favorites[channelStorageKey(channel)]) favorites[channelStorageKey(channel)] = true;
+        delete favorites[channel.url];
+      }
+      try { localStorage.setItem('ua_tv_favorites', JSON.stringify(favorites)); } catch (e) {}
+    }
     try { favorites = JSON.parse(localStorage.getItem('ua_tv_favorites') || '{}'); } catch (e) {}
     var allChannels = [];
     var activeCategory = 'Всі';
+    var sortButton = $('<div class="ua-tv-fav-filter selector" role="button" aria-label="Сортування каналів"></div>');
+    var refreshButton = $('<div class="ua-tv-fav-filter selector" role="button" aria-label="Оновити список каналів"></div>').text('Оновити список');
+    var resumeButton = null;
+    var started = false;
+    var sizeButton = $('<div class="ua-tv-fav-filter selector" role="button" aria-label="Розмір карток"></div>');
+    container.addClass('ua-tv-size-' + cardSize);
+    function updateSettingLabels() {
+      sortButton.text('Порядок: ' + (sortMode === 'name' ? 'назва' : sortMode === 'category' ? 'категорія' : 'джерело'));
+      sizeButton.text('Картки: ' + (cardSize === 'small' ? 'малі' : cardSize === 'large' ? 'великі' : 'середні'));
+    }
     var lastFocus = false;
     var Nav = window.Navigator || (window.Lampa && window.Lampa.Navigator);
 
@@ -508,7 +622,12 @@
     this.create = function () {
       var self = this;
       container.append(categoriesBox);
-      var tools = $('<div class="ua-tv-tools"></div>').append(searchBox, favoriteFilter);
+      var tools = $('<div class="ua-tv-tools"></div>').append(searchBox, favoriteFilter, sortButton, sizeButton, refreshButton);
+      sortButton.on('hover:enter', function () { sortMode = sortMode === 'name' ? 'category' : sortMode === 'category' ? 'source' : 'name'; try { localStorage.setItem('ua_tv_sort', sortMode); } catch (e) {} updateSettingLabels(); self.renderCards(activeCategory); });
+      sizeButton.on('hover:enter', function () { cardSize = cardSize === 'small' ? 'medium' : cardSize === 'medium' ? 'large' : 'small'; container.removeClass('ua-tv-size-small ua-tv-size-medium ua-tv-size-large').addClass('ua-tv-size-' + cardSize); try { localStorage.setItem('ua_tv_card_size', cardSize); } catch (e) {} updateSettingLabels(); });
+      sortButton.on('hover:focus', function () { lastFocus = sortButton[0]; safeScrollTo(sortButton); });
+      sizeButton.on('hover:focus', function () { lastFocus = sizeButton[0]; safeScrollTo(sizeButton); });
+      updateSettingLabels();
       container.append(tools);
       favoriteFilter.on('hover:enter', function () { onlyFavorites = !onlyFavorites; favoriteFilter.toggleClass('active', onlyFavorites); lastFocus = favoriteFilter[0]; self.renderCards(activeCategory); });
       favoriteFilter.on('hover:focus', function () { lastFocus = favoriteFilter[0]; safeScrollTo(favoriteFilter); });
@@ -528,25 +647,48 @@
       scroll.body().append(container);
       scroll.minus();
 
-      EPG.load();
       EPG.onLoaded = function () { self.renderCards(activeCategory); };
 
-      Lampa.Loading.start(function () { Lampa.Activity.backward(); });
-
-      var req = new Lampa.Reguest();
-      req.silent(SOURCE_URL, function (text) {
-        Lampa.Loading.stop();
-        try {
-          allChannels = parseM3U(text);
-          if (!allChannels.length) { Lampa.Noty.show('Список порожній'); return; }
-          self.buildCategories();
-          self.renderCards('Всі');
-          self.start();
-        } catch (e) { Lampa.Noty.show('Помилка обробки'); }
-      }, function () {
-        Lampa.Loading.stop();
-        Lampa.Noty.show('Помилка завантаження');
-      }, false, { dataType: 'text' });
+      function loadChannels() {
+        Lampa.Loading.start(function () { Lampa.Activity.backward(); });
+        var req = new Lampa.Reguest();
+        req.silent(CONFIG.channelsUrl, function (text) {
+          Lampa.Loading.stop();
+          refreshButton.text('Оновити список');
+          if (resumeButton) { resumeButton.remove(); resumeButton = null; }
+          try {
+            allChannels = parseM3U(text);
+            migrateFavorites();
+            if (!allChannels.length) { Lampa.Noty.show('Список каналів порожній'); return; }
+            self.buildCategories();
+            activeCategory = 'Всі';
+            self.renderCards(activeCategory);
+            if (!started) { self.start(); started = true; }
+            EPG.data = {};
+            EPG.loaded = false;
+            EPG.load(allChannels);
+            var lastChannelKey = '';
+            try { lastChannelKey = localStorage.getItem('ua_tv_last_channel') || ''; } catch (e) {}
+            for (var ri = 0; ri < allChannels.length; ri++) if (channelStorageKey(allChannels[ri]) === lastChannelKey) {
+              (function (resumeIndex) {
+                resumeButton = $('<div class="ua-tv-fav-filter selector" role="button" aria-label="Продовжити перегляд"></div>').text('Продовжити: ' + allChannels[resumeIndex].title);
+                resumeButton.on('hover:enter', function () { CustomPlayer.open(allChannels, resumeIndex); });
+                resumeButton.on('hover:focus', function () { lastFocus = resumeButton[0]; safeScrollTo(resumeButton); });
+                tools.append(resumeButton);
+                Lampa.Controller.collectionSet(scroll.render());
+              })(ri);
+              break;
+            }
+          } catch (e) { Lampa.Noty.show('Не вдалося обробити список каналів'); }
+        }, function () {
+          Lampa.Loading.stop();
+          refreshButton.text('Повторити завантаження');
+          Lampa.Noty.show('Не вдалося завантажити список каналів');
+        }, false, { dataType: 'text' });
+      }
+      refreshButton.on('hover:enter', function () { refreshButton.text('Завантажуємо...'); loadChannels(); });
+      refreshButton.on('hover:focus', function () { lastFocus = refreshButton[0]; safeScrollTo(refreshButton); });
+      loadChannels();
 
       return scroll.render();
     };
@@ -586,9 +728,11 @@
       var filtered = [];
       for (var i = 0; i < allChannels.length; i++) {
         var channel = allChannels[i];
-        var categoryMatch = cat.indexOf('\u0412\u0441\u0456') === 0 || channel.category === cat || (cat === '\u041e\u0431\u0440\u0430\u043d\u0435' && favorites[channel.url]);
-        if (categoryMatch && (!onlyFavorites || favorites[channel.url]) && (!query || channel.title.toLowerCase().indexOf(query) !== -1)) filtered.push(channel);
+        var categoryMatch = cat.indexOf('\u0412\u0441\u0456') === 0 || channel.category === cat || (cat === '\u041e\u0431\u0440\u0430\u043d\u0435' && isFavorite(channel));
+        if (categoryMatch && (!onlyFavorites || isFavorite(channel)) && (!query || channel.title.toLowerCase().indexOf(query) !== -1)) filtered.push(channel);
       }
+      if (sortMode === 'category') filtered.sort(function (a, b) { return a.category.localeCompare(b.category) || a.title.localeCompare(b.title); });
+      else if (sortMode === 'source') filtered.sort(function (a, b) { return a.sourceIndex - b.sourceIndex; });
       for (var k = 0; k < filtered.length; k++) {
         (function (channel, index) {
           var epg = EPG.loaded ? EPG.getNowNext(channel.tvgId) : null;
@@ -605,14 +749,12 @@
             $('<div class="card__now"></div>').text(EPG.formatTime(prog.start) + ' - ' + EPG.formatTime(prog.stop) + '  ' + prog.title).appendTo(card);
             $('<div class="ua-tv-progress"><span></span></div>').appendTo(card).data('program', prog).find('span').css('width', progress + '%');
           } else if (epg && epg.next) $('<div class="card__now"></div>').text(EPG.formatTime(epg.next.start) + '  ' + epg.next.title).appendTo(card);
-          var favorite = $('<div class="ua-tv-favorite selector"></div>').text(favorites[channel.url] ? '\u2605' : '\u2606').attr('title', '\u0414\u043e\u0434\u0430\u0442\u0438 \u0432 \u043e\u0431\u0440\u0430\u043d\u0435');
+          var favorite = $('<div class="ua-tv-favorite selector" role="button" aria-label="Додати або прибрати з обраного"></div>').text(isFavorite(channel) ? '\u2605' : '\u2606').attr('title', '\u0414\u043e\u0434\u0430\u0442\u0438 \u0432 \u043e\u0431\u0440\u0430\u043d\u0435');
           favorite.on('hover:enter', function () {
-            favorites[channel.url] = !favorites[channel.url];
-            if (!favorites[channel.url]) delete favorites[channel.url];
-            try { localStorage.setItem('ua_tv_favorites', JSON.stringify(favorites)); } catch (e) {}
-            $(this).text(favorites[channel.url] ? '\u2605' : '\u2606');
-            $(this).toggleClass('active', !!favorites[channel.url]);
-            if (onlyFavorites && !favorites[channel.url]) { lastFocus = favoriteFilter[0]; self.renderCards(activeCategory); }
+            var active = setFavorite(channel);
+            $(this).text(active ? '\u2605' : '\u2606');
+            $(this).toggleClass('active', active);
+            if (onlyFavorites && !active) { lastFocus = favoriteFilter[0]; self.renderCards(activeCategory); }
           });
           favorite.on('hover:focus', function () { lastFocus = favorite[0]; safeScrollTo(favorite); });
           wrapper.append(card, favorite);
