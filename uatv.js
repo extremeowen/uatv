@@ -291,6 +291,40 @@
     return unique;
   }
 
+  function openChannelPlayer(list, index) {
+    var channel = list && list[index];
+    if (!channel) return;
+
+    try { localStorage.setItem('ua_tv_last_channel', channelStorageKey(channel)); } catch (e) {}
+
+    // Lampa's IPTV player uses its built-in video engine and exposes channel up/down controls.
+    if (Lampa.Player && typeof Lampa.Player.iptv === 'function') {
+      Lampa.Player.iptv({
+        title: 'UA ТБ',
+        url: channel.url,
+        total: list.length,
+        position: index,
+        onGetChannel: function (position) {
+          var selected = list[position];
+          if (selected) {
+            try { localStorage.setItem('ua_tv_last_channel', channelStorageKey(selected)); } catch (e) {}
+          }
+          return selected;
+        }
+      });
+      return;
+    }
+
+    // Older Lampa builds may not expose the IPTV API. Prefer their built-in player before
+    // falling back to the plugin's custom HLS player.
+    if (Lampa.Player && typeof Lampa.Player.play === 'function') {
+      Lampa.Player.play({ url: channel.url, title: channel.title, tv: true, need_check_live_stream: true });
+      return;
+    }
+
+    CustomPlayer.open(list, index);
+  }
+
   // ================= ВЛАСНИЙ ПЛЕЄР =================
   var CustomPlayer = {
     wrap: null, video: null, osd: null, statusBox: null, seekBox: null,
@@ -712,7 +746,7 @@
             for (var ri = 0; ri < allChannels.length; ri++) if (channelStorageKey(allChannels[ri]) === lastChannelKey) {
               (function (resumeIndex) {
                 resumeButton = $('<div class="ua-tv-fav-filter selector" role="button" aria-label="Продовжити перегляд"></div>').text('Продовжити: ' + allChannels[resumeIndex].title);
-                resumeButton.on('hover:enter', function () { CustomPlayer.open(allChannels, resumeIndex); });
+                resumeButton.on('hover:enter', function () { openChannelPlayer(allChannels, resumeIndex); });
                 resumeButton.on('hover:focus', function () { lastFocus = resumeButton[0]; safeScrollTo(resumeButton); });
                 tools.append(resumeButton);
                 Lampa.Controller.collectionSet(scroll.render());
@@ -806,10 +840,10 @@
             );
           });
 
-          // Клік по картці: відкриття власного плеєра
+          // Запускаємо канал у штатному IPTV-плеєрі Lampa.
           card.on('hover:enter', function () {
             lastFocus = card[0];
-            CustomPlayer.open(filtered, index);
+            openChannelPlayer(filtered, index);
           });
 
           card.on('hover:focus', function () { lastFocus = card[0]; safeScrollTo(card); });
