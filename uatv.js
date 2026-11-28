@@ -16,7 +16,7 @@
       '.ua-tv-container { padding: 1em 1.5em 5em 1.5em; }' +
       '.ua-tv-tools { display:flex; gap:.6em; margin:.4em .3em 1em; }' +
       '.ua-tv-search,.ua-tv-quality { background:#22242b;color:#fff;border:1px solid #555;border-radius:.5em;padding:.7em;font-size:1em; }' +
-      '.ua-tv-tools { display:flex; align-items:center; gap:.7em; margin:.4em .3em 1em; } .ua-tv-search { width:22em; max-width:65vw; }' +
+      '.ua-tv-tools { display:flex; align-items:center; flex-wrap:wrap; gap:.7em; margin:.4em .3em 1em; } .ua-tv-search { width:22em; max-width:65vw; }' +
       '.ua-tv-categories { display: flex; flex-wrap: wrap; margin-bottom: 1.2em; }' +
       '.ua-tv-category-btn { padding: 0.5em 1.2em; margin: 0.3em; background: #22242b; border-radius: 2em; font-size: 0.95em; color: #999; cursor: pointer; border: 2px solid transparent; white-space: nowrap; }' +
       '.ua-tv-category-btn.active { background: #e50914; color: #fff; font-weight: bold; }' +
@@ -33,6 +33,9 @@
       '.ua-tv-progress span { display:block; height:100%; background:#e50914; }' +
       '.ua-tv-fav-filter { display:inline-flex; align-items:center; width:auto; padding:.6em 1em; background:#22242b; color:#aaa; border-radius:.5em; border:2px solid transparent; white-space:nowrap; }' +
       '.ua-tv-fav-filter.active { color:#fff; background:#e50914; }' +
+      '.ua-tv-fav-filter.focus { outline:3px solid #fff; outline-offset:2px; border-color:#fff; color:#fff; box-shadow:0 0 0 2px rgba(229,9,20,.65); }' +
+      '.ua-tv-search.focus,.ua-tv-search:focus { outline:3px solid #fff; outline-offset:2px; background:#30343d; border-color:#fff; color:#fff; box-shadow:0 0 0 2px rgba(229,9,20,.65); }' +
+      '.ua-tv-category-btn.focus { outline:3px solid #fff; outline-offset:2px; border-color:#fff; }' +
       '.ua-tv-card-wrap { width:12.5em; margin:.5em; display:flex; flex-direction:column; align-items:stretch; }' +
       '.ua-tv-card-wrap .ua-tv-card { width:100%; margin:0; } .ua-tv-favorite { align-self:flex-end; min-width:2.4em; min-height:2.2em; text-align:center; padding:.3em; color:#e50914; background:#22242b; border-radius:.5em; }' +
       '.ua-tv-favorite.focus { outline:2px solid #fff; color:#fff; }' +
@@ -220,6 +223,16 @@
     return -1;
   }
 
+  function sourceCandidates(channel) {
+    var url = String(channel && channel.url || '');
+    var candidates = [url];
+    if (window.location && window.location.protocol === 'https:' && /^http:\/\//i.test(url) && !/^http:\/\/[^/?#]+:\d+/i.test(url)) {
+      var secure = url.replace(/^http:\/\//i, 'https://');
+      if (secure !== url) candidates.unshift(secure);
+    }
+    return candidates;
+  }
+
   function translateCategory(raw) {
     if (!raw) return 'Різне';
     var firstPart = raw.split(';')[0].split(',')[0].trim();
@@ -281,7 +294,7 @@
   // ================= ВЛАСНИЙ ПЛЕЄР =================
   var CustomPlayer = {
     wrap: null, video: null, osd: null, statusBox: null, seekBox: null,
-    hls: null, playlist: [], currentIndex: 0, osdTimeout: null, seekTimeout: null, quality: -1, qualityOpen: false, qualityItems: [], qualitySelected: 0,
+    hls: null, playlist: [], currentIndex: 0, sourceUrls: [], nativeFallbackAttempted: false, osdTimeout: null, seekTimeout: null, quality: -1, qualityOpen: false, qualityItems: [], qualitySelected: 0,
 
     init: function () {
       if (this.wrap) return;
@@ -315,7 +328,7 @@
       this.video = html.find('video')[0];
       this.osd = html.find('.ua-player-osd');
       this.statusBox = html.find('.ua-player-status');
-      this.retryButton = $('<div class="ua-player-status selector"></div>').text('Retry').css({ top: '62%', cursor: 'pointer' }).hide();
+      this.retryButton = $('<div class="ua-player-status selector"></div>').text('Повторити').css({ top: '62%', cursor: 'pointer' }).hide();
       html.append(this.retryButton);
       this.seekBox = html.find('.ua-player-seek');
       this.qualityPanel = $('<div class="ua-player-quality-panel"></div>').css({ position: 'absolute', top: '50%', right: '3em', transform: 'translateY(-50%)', minWidth: '14em', padding: '1em', background: 'rgba(18,19,23,.96)', color: '#fff', borderRadius: '.8em', display: 'none', zIndex: 3 });
@@ -407,10 +420,14 @@
     },
     closeQuality: function () { this.qualityOpen = false; if (this.qualityPanel) this.qualityPanel.hide(); },
 
-    playCurrent: function () {
+    playCurrent: function (sourceIndex) {
       var self = this;
       var ch = this.playlist[this.currentIndex];
       if (!ch) return;
+      sourceIndex = typeof sourceIndex === 'number' ? sourceIndex : 0;
+      this.sourceUrls = sourceCandidates(ch);
+      if (sourceIndex === 0) this.nativeFallbackAttempted = false;
+      var sourceUrl = this.sourceUrls[sourceIndex] || ch.url;
 
       if (this.retryButton) this.retryButton.hide();
       try { localStorage.setItem('ua_tv_last_channel', channelStorageKey(ch)); } catch (e) {}
@@ -424,8 +441,9 @@
 
       ensureHls(function (loadError) {
         if (loadError) {
-          if (self.video.canPlayType('application/vnd.apple.mpegurl')) { self.playNative(ch); return; }
-          self.showRetry('Не вдалося завантажити плеєр. Натисніть Enter для повтору.');
+          if (self.video.canPlayType('application/vnd.apple.mpegurl')) { self.playNative(ch, sourceUrl, sourceIndex); return; }
+          if (sourceIndex + 1 < self.sourceUrls.length) { self.playCurrent(sourceIndex + 1); return; }
+          self.showRetry(self.sourceErrorMessage(sourceIndex));
           return;
         }
         if (window.Hls && window.Hls.isSupported()) {
@@ -436,7 +454,7 @@
             liveBackBufferLength: 120,
             startLevel: self.quality
           });
-          self.hls.loadSource(ch.url);
+          self.hls.loadSource(sourceUrl);
           self.hls.attachMedia(self.video);
           self.hls.on(window.Hls.Events.MANIFEST_PARSED, function () {
             self.buildOptions();
@@ -452,20 +470,34 @@
           self.hls.on(window.Hls.Events.SUBTITLE_TRACKS_UPDATED, function () { self.buildOptions(); self.renderQuality(); });
           self.hls.on(window.Hls.Events.ERROR, function (event, data) {
             if (data.fatal) {
-              self.showRetry('Не вдалося запустити відтворення. Натисніть Enter для повтору.');
+              if (!self.nativeFallbackAttempted && self.video.canPlayType('application/vnd.apple.mpegurl')) {
+                self.nativeFallbackAttempted = true;
+                if (self.hls) { self.hls.destroy(); self.hls = null; }
+                self.playNative(ch, sourceUrl, sourceIndex);
+                return;
+              }
+              if (self.hls) { self.hls.destroy(); self.hls = null; }
+              if (sourceIndex + 1 < self.sourceUrls.length) self.playCurrent(sourceIndex + 1);
+              else self.showRetry(self.sourceErrorMessage(sourceIndex));
             }
           });
         } else if (self.video.canPlayType('application/vnd.apple.mpegurl')) {
-          self.playNative(ch);
+          self.playNative(ch, sourceUrl, sourceIndex);
         } else {
               self.showRetry('Не вдалося запустити відтворення. Натисніть Enter для повтору.');
         }
       });
     },
 
-    playNative: function (ch) {
+    playNative: function (ch, sourceUrl, sourceIndex) {
       var self = this;
-      this.video.src = ch.url;
+      sourceUrl = sourceUrl || ch.url;
+      sourceIndex = typeof sourceIndex === 'number' ? sourceIndex : 0;
+      this.video.onerror = function () {
+        if (sourceIndex + 1 < self.sourceUrls.length) self.playCurrent(sourceIndex + 1);
+        else self.showRetry(self.sourceErrorMessage(sourceIndex));
+      };
+      this.video.src = sourceUrl;
       this.video.onloadedmetadata = function () { self.buildOptions(); self.renderQuality(); };
       var result = this.video.play();
       if (result && result.then) result.then(function () { self.statusBox.hide(); }).catch(function () { self.showRetry('Не вдалося відтворити канал. Натисніть Enter для повтору.'); });
@@ -487,6 +519,14 @@
       this.statusBox.text('Гучність: ' + Math.round(this.video.volume * 100) + '%').show();
       var self = this;
       setTimeout(function () { if (self.statusBox) self.statusBox.hide(); }, 1200);
+    },
+
+    sourceErrorMessage: function (sourceIndex) {
+      var url = this.sourceUrls[sourceIndex] || '';
+      var ch = this.playlist[this.currentIndex];
+      var prefix = ch && ch.title ? ch.title + ': ' : '';
+      if (window.location && window.location.protocol === 'https:' && /^http:\/\//i.test(url)) return prefix + 'HTTP-потік може блокуватися HTTPS-браузером.';
+      return prefix + 'потік недоступний або заблокований джерелом. Спробуйте ще раз.';
     },
 
     showRetry: function (message) { this.statusBox.text(message).show(); if (this.retryButton) this.retryButton.show(); },
